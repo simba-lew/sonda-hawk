@@ -136,7 +136,7 @@ def serial_loop(hub, port, baud):
             time.sleep(2)
 
 
-def make_handler(hub, token, host_names, arm_window_s):
+def make_handler(hub, token, host_names, arm_window_s, radio_test=False, allow_22=False):
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
@@ -147,11 +147,13 @@ def make_handler(hub, token, host_names, arm_window_s):
             # Explicit local IP/hostname allowlist also blocks DNS rebinding.
             return self.headers.get("Host", "") in host_names
 
-        def _reply(self, code, body, ctype="text/plain; charset=utf-8"):
+        def _reply(self, code, body, ctype="text/plain; charset=utf-8", filename=None):
             data = body if isinstance(body, bytes) else body.encode()
             self.send_response(code)
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(data)))
+            if filename:
+                self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
             self.send_header("Cache-Control", "no-store")
             # Rejections may occur before the POST body has been consumed
             # (e.g. a browser tab with a token from before a server restart).
@@ -167,7 +169,13 @@ def make_handler(hub, token, host_names, arm_window_s):
                 return self._reply(403, "bad host")
             if self.path == "/":
                 page = PAGE.replace("__TOKEN__", token).replace("__ARM_WINDOW__", str(arm_window_s))
+                page = page.replace("__RADIO_LINK__", '<a href="/radio">Badania radiowe (tryb naziemny)</a>' if radio_test else '')
+                if radio_test:
+                    page = page.replace("const TOKEN =", "const RADIO_TEST = true; const TOKEN =").replace('connected && armed && left > 0', 'connected && !RADIO_TEST && armed && left > 0').replace('$("arm").disabled = !connected;', '$("arm").disabled = true;').replace('$("disarm").disabled = !connected;', '$("disarm").disabled = true;').replace('$("poke").disabled = !connected;', '$("poke").disabled = true;')
                 return self._reply(200, page, "text/html; charset=utf-8")
+            if self.path == "/radio" and radio_test:
+                page = (Path(__file__).parent / "web" / "radio-tests.html").read_text(encoding="utf-8")
+                return self._reply(200, page.replace("__TOKEN__", token).replace("__ALLOW22__", "true" if allow_22 else "false"), "text/html; charset=utf-8")
             assets = {"/dashboard.js": "dashboard.js", "/thermal.js": "thermal.js", "/leaflet.js": "leaflet.js", "/leaflet.css": "leaflet.css"}
             if self.path in assets:
                 asset = Path(__file__).parent / "web" / assets[self.path]
@@ -177,7 +185,7 @@ def make_handler(hub, token, host_names, arm_window_s):
                 path = hub.flight.csv_path if self.path.endswith("csv") else hub.flight.json_path
                 with hub.flight.lock:
                     data = Path(path).read_bytes()
-                return self._reply(200, data, "text/csv" if path.endswith("csv") else "application/x-ndjson")
+                return self._reply(200, data, "text/csv" if path.endswith("csv") else "application/x-ndjson", filename=Path(path).name)
             if self.path in ("/log", "/rs41.log"):
                 with open(hub.rs41_log_path if self.path == '/rs41.log' else hub.log_path, "rb") as f:
                     return self._reply(200, f.read())
@@ -206,7 +214,7 @@ def make_handler(hub, token, host_names, arm_window_s):
                 hub.unsubscribe(q)
 
         def do_POST(self):
-            if not self._host_ok() or self.path not in ("/cmd", "/predict"):
+            if not self._host_ok() or self.path not in ("/cmd", "/predict", "/radio-marker"):
                 return self._reply(403, "forbidden")
             origin = self.headers.get("Origin")
             if origin is not None and origin.removeprefix("http://") not in host_names:
@@ -220,6 +228,17 @@ def make_handler(hub, token, host_names, arm_window_s):
                 payload = json.loads(self.rfile.read(length))
                 if not isinstance(payload, dict):
                     raise ValueError("expected object")
+                if self.path == "/radio-marker":
+                    if not radio_test:
+                        return self._reply(403, "radio test mode required")
+                    # JSON is serialized as one line; the marker survives browser reload and log import.
+                    if payload.get("event") not in ("start", "end", "abort"):
+                        return self._reply(400, "bad marker")
+                    if not isinstance(payload.get("id"), str) or not re.fullmatch(r"[A-Za-z0-9._-]{1,60}", payload["id"]):
+                        return self._reply(400, "bad test id")
+                    payload["utc"] = datetime.datetime.now(datetime.timezone.utc).isoformat()
+                    hub.add_line("[RANGE_MARKER] " + json.dumps(payload, ensure_ascii=True, separators=(",", ":")))
+                    return self._reply(200, "ok")
                 if self.path == "/predict":
                     try:
                         hub.flight.start_prediction(payload)
@@ -231,7 +250,13 @@ def make_handler(hub, token, host_names, arm_window_s):
                     raise ValueError("bad command")
             except (ValueError, KeyError, TypeError):
                 return self._reply(400, "bad request")
-            if command not in COMMANDS:
+            if radio_test:
+                allowed = {"poke", "teststatus"} | {f"{prefix}{power}" for prefix in ("tx", "bt") for power in (-9, 0, 10, 20)}
+                if allow_22:
+                    allowed |= {"tx22", "bt22"}
+                if command not in allowed:
+                    return self._reply(400, "command not allowed in radio-test mode")
+            elif command not in COMMANDS:
                 return self._reply(400, "unknown command")
             error = hub.send(command)
             if error:
@@ -295,7 +320,11 @@ def main():
     ap.add_argument("--callsign", default="HAWK", help="RS41 callsign filter; empty string accepts any")
     ap.add_argument("--no-serial", action="store_true", help="RS41 only; commands disabled")
     ap.add_argument("--demo", action="store_true", help="synthetic data, no USB, no commands, no decoder")
+    ap.add_argument("--radio-test", action="store_true", help="ground-only diagnostic panel; actuator commands blocked")
+    ap.add_argument("--rf-lab-22", action="store_true", help="allow 22 dBm only on a verified compliant or shielded test setup")
     args = ap.parse_args()
+    if args.rf_lab_22 and not args.radio_test:
+        ap.error("--rf-lab-22 requires --radio-test")
     port = None if args.no_serial or args.demo else (args.port or find_port())
 
     os.makedirs("logs", exist_ok=True)
@@ -308,7 +337,7 @@ def main():
     # Reserve the HTTP port before starting USB or a decoder child process.
     # A second panel instance must fail without disturbing the first instance.
     try:
-        server = ThreadingHTTPServer((bind_host, args.http_port), make_handler(hub, token, host_names, args.arm_window))
+        server = ThreadingHTTPServer((bind_host, args.http_port), make_handler(hub, token, host_names, args.arm_window, args.radio_test, args.rf_lab_22))
     except OSError as e:
         hub.flight.close()
         hub.log_file.close()
@@ -447,6 +476,7 @@ PAGE = r"""<!doctype html>
     <button role="tab" id="tab-rs41" data-tab="rs41" aria-selected="false">RS41</button>
     <button role="tab" id="tab-compare" data-tab="compare" aria-selected="false">Porównanie / nakładanie</button>
   </nav>
+  __RADIO_LINK__
   <div class="comparison-options card" id="comparison-options" hidden>
     <strong>Nałóż na wykresy i mapę:</strong>
     <label><input id="show-tbeam" type="checkbox" checked> T-Beam</label>

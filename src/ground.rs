@@ -50,6 +50,10 @@ struct PendingPoke {
 /// Runs the ground station. The serial monitor (`console`) is polled between radio receives.
 pub async fn ground_task(mut radio: LoraRadio, mut console: Console, rng: Trng) -> ! {
     info!("=== GROUND STATION ===  commands: arm | fire | disarm | poke   (type and press Enter)");
+    #[cfg(feature = "radio-test")]
+    warn!("RADIO TEST ONLY: actuator commands disabled; never fly this image");
+    #[cfg(feature = "radio-test")]
+    let mut pending_power: Option<(u32, i8, Instant)> = None;
     let mut line = [0u8; 16];
     let mut len = 0;
     // The last state reply, and the time at which the balloon's own arm timeout ends.
@@ -83,7 +87,7 @@ pub async fn ground_task(mut radio: LoraRadio, mut console: Console, rng: Trng) 
             }
         } else if pending.is_none() && poke_pending.is_some() && due(next_cmd_at) {
             let k = poke_pending.as_mut().expect("checked above");
-            if k.tries >= GROUND_MAX_TRIES {
+            if k.tries >= (if cfg!(feature = "radio-test") { 1 } else { GROUND_MAX_TRIES }) {
                 warn!(">>> no reply to poke #{} after {} tries", k.id, k.tries);
                 poke_pending = None;
                 Ok(())
@@ -91,7 +95,10 @@ pub async fn ground_task(mut radio: LoraRadio, mut console: Console, rng: Trng) 
                 k.tries += 1;
                 k.sent_at = Instant::now();
                 next_cmd_at = Instant::now() + Duration::from_millis(GROUND_COMMAND_RETRY_MS);
-                radio.send(&poke::encode_poke(k.id)).await
+                let result = radio.send(&poke::encode_poke(k.id)).await;
+                #[cfg(feature = "radio-test")]
+                info!("RANGE_TX #{} {}", k.id, if result.is_ok() { "ok" } else { "error" });
+                result
             }
         } else if pending.is_none() && poke_pending.is_none() && due(next_ping_at) {
             // Without telemetry to follow, the next ping comes one telemetry period later.
@@ -114,7 +121,49 @@ pub async fn ground_task(mut radio: LoraRadio, mut console: Console, rng: Trng) 
                     line[len] = c.to_ascii_lowercase();
                     len += 1;
                 } else if c == b'\r' || c == b'\n' {
-                    let request = match &line[..core::mem::take(&mut len)] {
+                    let input = &line[..core::mem::take(&mut len)];
+                    #[cfg(feature = "radio-test")]
+                    {
+                        if input == b"teststatus" {
+                            info!("RANGE_READY ground {} dBm", radio.test_power());
+                            continue;
+                        }
+                        if matches!(input, b"arm" | b"fire" | b"disarm") {
+                            warn!("RANGE: actuator commands disabled");
+                            continue;
+                        }
+                        if input.starts_with(b"tx") || input.starts_with(b"bt") {
+                            if poke_pending.is_some() {
+                                warn!("RANGE: wait for current poke");
+                                continue;
+                            }
+                            let power = core::str::from_utf8(&input[2..]).ok().and_then(|s| s.parse::<i8>().ok());
+                            if let Some(power) = power.filter(|p| crate::range_power::allowed(*p)) {
+                                if input.starts_with(b"tx") {
+                                    radio.set_test_power(power);
+                                    info!("RANGE_GROUND_POWER {} dBm", radio.test_power());
+                                } else {
+                                    let id: u32 = rng.random();
+                                    pending_power = Some((id, power, Instant::now()));
+                                    info!("RANGE_BALLOON_REQUEST #{} {} dBm", id, power);
+                                    let frame = crate::range_power::encode(id, power, false);
+                                    if let Err(e) = radio.send(&frame).await {
+                                        pending_power = None;
+                                        warn!("RANGE_BALLOON_FAILED #{} {:?}", id, e);
+                                    }
+                                    next_ping_at = Instant::now() + Duration::from_secs(2);
+                                }
+                            } else {
+                                warn!("RANGE: invalid power");
+                            }
+                            continue;
+                        }
+                        if input == b"poke" && poke_pending.is_some() {
+                            warn!("RANGE: wait for current poke");
+                            continue;
+                        }
+                    }
+                    let request = match input {
                         b"" => None,
                         b"arm" => {
                             last = None; // wait for the reply with the new code
@@ -153,6 +202,13 @@ pub async fn ground_task(mut radio: LoraRadio, mut console: Console, rng: Trng) 
                 }
             }
 
+            #[cfg(feature = "radio-test")]
+            if pending_power.is_some_and(|(_, _, started)| started.elapsed() > Duration::from_secs(5)) {
+                if let Some((id, _, _)) = pending_power.take() {
+                    warn!("RANGE_BALLOON_FAILED #{} no acknowledgement", id);
+                }
+            }
+
             // The balloon drops back to SAFE by itself when its arm window ends; the ground follows.
             if armed_until.is_some_and(|t| Instant::now() >= t) {
                 armed_until = None;
@@ -172,6 +228,14 @@ pub async fn ground_task(mut radio: LoraRadio, mut console: Console, rng: Trng) 
             match radio.receive(&mut buf, left.min(LISTEN_SLICE_MS) as u32).await {
                 Ok(ReceiveResult::Packet { len, rssi_dbm, snr_db }) => {
                     let data = &buf[..len];
+                    #[cfg(feature = "radio-test")]
+                    if let Some((id, power)) = crate::range_power::decode(data, true) {
+                        if pending_power.is_some_and(|(expected, requested, _)| id == expected && power == requested) {
+                            pending_power = None;
+                            info!("RANGE_BALLOON_POWER #{} {} dBm", id, power);
+                        }
+                        continue;
+                    }
                     if let Some(t) = TelemetryPacket::decode(data).filter(|t| t.team_id == TEAM_ID) {
                         info!(
                             "telemetry #{} fix {} {:.6} {:.6} alt {:.1} m | {:.2} hPa {:.2} C {:.1} %RH | RSSI {} dBm, SNR {} dB",
