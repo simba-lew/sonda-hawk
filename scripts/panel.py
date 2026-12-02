@@ -232,7 +232,7 @@ def make_handler(hub, token, host_names, arm_window_s, radio_test=False, allow_2
                     if not radio_test:
                         return self._reply(403, "radio test mode required")
                     # JSON is serialized as one line; the marker survives browser reload and log import.
-                    if payload.get("event") not in ("start", "end", "abort"):
+                    if payload.get("event") not in ("start", "sample", "end", "abort"):
                         return self._reply(400, "bad marker")
                     if not isinstance(payload.get("id"), str) or not re.fullmatch(r"[A-Za-z0-9._-]{1,60}", payload["id"]):
                         return self._reply(400, "bad test id")
