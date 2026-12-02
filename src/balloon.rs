@@ -135,6 +135,8 @@ fn state_key() -> StateKey {
 /// `STATE_REPEATS` times.
 pub async fn balloon_task(mut radio: LoraRadio, rng: Trng) -> ! {
     info!("role: BALLOON, telemetry every {} ms", TELEMETRY_PERIOD_MS);
+    #[cfg(feature = "radio-test")]
+    warn!("RADIO TEST ONLY: actuator and failsafe disabled; never fly this image");
     let mut seq: u16 = 0;
     let mut next_state = Instant::now() + Duration::from_secs(STATE_PERIOD_S);
     let mut announced = state_key();
@@ -218,9 +220,24 @@ pub async fn balloon_task(mut radio: LoraRadio, rng: Trng) -> ! {
                         }
                         continue;
                     }
+                    #[cfg(feature = "radio-test")]
+                    {
+                        if let Some((id, power)) = crate::range_power::decode(data, false) {
+                            radio.set_test_power(power);
+                            let reply = crate::range_power::encode(id, power, true);
+                            match radio.send(&reply).await {
+                                Ok(()) => info!("RANGE balloon power {} dBm configured; ack sent", power),
+                                Err(e) => warn!("RANGE power acknowledgement failed: {:?}", e),
+                            }
+                        }
+                        // No cutdown commands are accepted in this build.
+                        continue;
+                    }
+                    #[cfg(not(feature = "radio-test"))]
                     let outcome = critical_section::with(|cs| {
                         CUTDOWN.borrow_ref_mut(cs).handle(data, now_ms(), rng.random())
                     });
+                    #[cfg(not(feature = "radio-test"))]
                     match outcome {
                         CommandOutcome::BadFormat => {} // not a command
                         CommandOutcome::WrongTeam | CommandOutcome::BadMac => warn!("command rejected: {:?}", outcome),

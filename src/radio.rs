@@ -69,6 +69,7 @@ pub struct LoraRadio {
     modulation: ModulationParams,
     tx_params: PacketParams,
     rx_params: PacketParams,
+    tx_power_dbm: i32,
 }
 
 impl LoraRadio {
@@ -115,13 +116,19 @@ impl LoraRadio {
         let tx_params = lora.create_tx_packet_params(PREAMBLE_SYMBOLS, false, true, false, &modulation)?;
         let rx_params =
             lora.create_rx_packet_params(PREAMBLE_SYMBOLS, false, PAYLOAD_MAX as u8, true, false, &modulation)?;
-        Ok(Self { lora, modulation, tx_params, rx_params })
+        Ok(Self { lora, modulation, tx_params, rx_params, tx_power_dbm: RADIO_TX_POWER_DBM })
     }
+
+    #[cfg(feature = "radio-test")]
+    pub fn test_power(&self) -> i32 { self.tx_power_dbm }
+
+    #[cfg(feature = "radio-test")]
+    pub fn set_test_power(&mut self, power: i8) { self.tx_power_dbm = i32::from(power); }
 
     /// Transmits `data`; gives up after `TX_TIMEOUT_MS` (every send timing out = wrong DIO1 pin).
     pub async fn send(&mut self, data: &[u8]) -> Result<(), LoraRadioError> {
         self.lora
-            .prepare_for_tx(&self.modulation, &mut self.tx_params, RADIO_TX_POWER_DBM, data)
+            .prepare_for_tx(&self.modulation, &mut self.tx_params, self.tx_power_dbm, data)
             .await?;
         match with_timeout(Duration::from_millis(TX_TIMEOUT_MS), self.lora.tx()).await {
             Ok(r) => Ok(r?),
