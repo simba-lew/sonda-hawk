@@ -5,7 +5,7 @@
 //! missing or failed card then never affects the rest of the firmware: the task only logs a
 //! warning and retries.
 
-use core::cell::RefCell;
+use core::cell::{Cell, RefCell};
 use core::fmt::Write;
 
 use critical_section::Mutex;
@@ -29,6 +29,7 @@ const RETRY_S: u64 = 10;
 const MAX_FILES: u16 = 9_999;
 
 static BUFFER: Mutex<RefCell<Deque<u8, BUFFER_BYTES>>> = Mutex::new(RefCell::new(Deque::new()));
+static DROPPED_LINES: Mutex<Cell<u32>> = Mutex::new(Cell::new(0));
 
 type SdSpi = ExclusiveDevice<Spi<'static, Blocking>, Output<'static>, Delay>;
 
@@ -40,7 +41,7 @@ struct Line {
 impl Write for Line {
     fn write_str(&mut self, s: &str) -> core::fmt::Result {
         // An overlong line is cut, not dropped.
-        let n = s.len().min(self.bytes.capacity() - self.bytes.len());
+        let n = s.len().min(self.bytes.capacity().saturating_sub(self.bytes.len() + 1));
         let _ = self.bytes.extend_from_slice(&s.as_bytes()[..n]);
         Ok(())
     }
@@ -67,6 +68,9 @@ impl Log for TeeLogger {
                 for b in line.bytes {
                     let _ = buf.push_back(b);
                 }
+            } else {
+                let counter = DROPPED_LINES.borrow(cs);
+                counter.set(counter.get().saturating_add(1));
             }
         });
     }
@@ -92,29 +96,27 @@ impl TimeSource for NoClock {
     }
 }
 
-/// Moves up to `out.len()` bytes from the buffer into `out`; returns how many.
-fn drain(out: &mut [u8]) -> usize {
+/// Copy without removing: an unsuccessful write must not silently discard the chunk.
+fn peek_chunk(out: &mut [u8]) -> usize {
     critical_section::with(|cs| {
-        let mut buf = BUFFER.borrow_ref_mut(cs);
-        let mut n = 0;
-        while n < out.len() {
-            match buf.pop_front() {
-                Some(b) => out[n] = b,
-                None => break,
-            }
-            n += 1;
+        let buf = BUFFER.borrow_ref(cs);
+        let n = out.len().min(buf.len());
+        for (dst, src) in out[..n].iter_mut().zip(buf.iter()) {
+            *dst = *src;
         }
         n
     })
 }
 
-/// Makes the next card access start the card again. (`device` is declared to return the time
-/// source type in embedded-sdmmc 0.9, hence the closure's return value.)
-fn mark_uninit(vm: &VolumeManager<SdCard<SdSpi, Delay>, NoClock>) {
-    vm.device(|sd| {
-        sd.mark_card_uninit();
-        NoClock
+fn consume_chunk(n: usize) {
+    critical_section::with(|cs| {
+        let mut buf = BUFFER.borrow_ref_mut(cs);
+        for _ in 0..n { let _ = buf.pop_front(); }
     });
+}
+
+fn buffer_status() -> (usize, u32) {
+    critical_section::with(|cs| (BUFFER.borrow_ref(cs).len(), DROPPED_LINES.borrow(cs).get()))
 }
 
 #[derive(Debug)]
@@ -174,10 +176,35 @@ fn open_log(
     for n in 1..=MAX_FILES {
         name.clear();
         let _ = write!(name, "L{:04}.TXT", n);
-        // `ReadWriteCreate` fails if the file exists
-        if let Ok(file) = vm.open_file_in_dir(root, name.as_str(), Mode::ReadWriteCreate) {
-            return Ok(file);
+        // Skip only existing names; a genuine I/O failure is not a filename collision.
+        let file = match vm.open_file_in_dir(root, name.as_str(), Mode::ReadWriteCreate) {
+            Ok(f) => f,
+            Err(embedded_sdmmc::Error::FileAlreadyExists) => continue,
+            Err(e) => return Err(card_error("create log", e)),
+        };
+        // Exercise the new log itself: write, flush, seek and compare readback.
+        // This checks the filesystem path, not long-term SD reliability.
+        let marker = b"HAWKEYE SD SELFTEST v2\n";
+        let result = (|| {
+            vm.write(file, marker).map_err(|e| card_error("selftest write", e))?;
+            vm.flush_file(file).map_err(|e| card_error("selftest flush", e))?;
+            vm.file_seek_from_start(file, 0).map_err(|e| card_error("selftest seek", e))?;
+            let mut readback = [0u8; b"HAWKEYE SD SELFTEST v2\n".len()];
+            let n = vm.read(file, &mut readback).map_err(|e| card_error("selftest read", e))?;
+            if n != marker.len() || &readback[..n] != marker {
+                return Err(card_error("selftest verify", "readback mismatch"));
+            }
+            Ok(())
+        })();
+        if let Err(e) = result {
+            let _ = vm.close_file(file);
+            return Err(e);
         }
+        if let Err(e) = vm.close_dir(root) {
+            let _ = vm.close_file(file);
+            return Err(card_error("close root dir", e));
+        }
+        return Ok(file);
     }
     Err(SdError::NoFreeName)
 }
@@ -185,48 +212,53 @@ fn open_log(
 /// Writes the log buffer to the SD card, for the whole run.
 #[embassy_executor::task]
 pub async fn sd_log_task(spi: SdSpi) {
-    let vm = VolumeManager::new(SdCard::new(spi, Delay), NoClock);
+    let mut card = SdCard::new(spi, Delay);
     let mut chunk = [0u8; 256];
     loop {
+        // Fresh manager after each failure: stale volume/dir/file handles must not
+        // prevent the next mount. The card and SPI device themselves are reused.
+        let vm = VolumeManager::new(card, NoClock);
         let mut name = heapless::String::<12>::new();
-        let file = match open_log(&vm, &mut name) {
-            Ok(f) => f,
-            Err(e) => {
-                warn!("SD log: card not usable ({:?}), retrying in {} s", e, RETRY_S);
-                mark_uninit(&vm);
-                Timer::after(Duration::from_secs(RETRY_S)).await;
-                continue;
-            }
-        };
-        info!("SD log: writing to {}", name);
-
-        let mut last_flush = Instant::now();
-        let failed = loop {
-            Timer::after(Duration::from_millis(WRITE_PERIOD_MS)).await;
-            let mut failed = false;
-            loop {
-                let n = drain(&mut chunk);
-                if n == 0 {
-                    break;
+        match open_log(&vm, &mut name) {
+            Ok(file) => {
+                info!("SD log: writing to {}; self-test PASS (write/flush/readback)", name);
+                let mut last_flush = Instant::now();
+                let mut last_health = Instant::now();
+                'logging: loop {
+                    Timer::after(Duration::from_millis(WRITE_PERIOD_MS)).await;
+                    loop {
+                        let n = peek_chunk(&mut chunk);
+                        if n == 0 { break; }
+                        if let Err(e) = vm.write(file, &chunk[..n]) {
+                            warn!("SD log: write failed {:?}; retained chunk may duplicate partial tail on recovery", e);
+                            break 'logging;
+                        }
+                        consume_chunk(n);
+                    }
+                    if last_flush.elapsed() >= Duration::from_millis(FLUSH_PERIOD_MS) {
+                        if let Err(e) = vm.flush_file(file) {
+                            warn!("SD log: flush failed {:?}", e);
+                            break 'logging;
+                        }
+                        last_flush = Instant::now();
+                        if last_health.elapsed() >= Duration::from_secs(30) {
+                            let (queued, dropped) = buffer_status();
+                            info!("SD log: flush OK; buffered {} bytes; dropped {} lines since boot", queued, dropped);
+                            last_health = Instant::now();
+                        }
+                    }
                 }
-                if vm.write(file, &chunk[..n]).is_err() {
-                    failed = true;
-                    break;
+                if let Err(e) = vm.close_file(file) {
+                    warn!("SD log: close failed {:?}", e);
                 }
             }
-            if !failed && last_flush.elapsed() >= Duration::from_millis(FLUSH_PERIOD_MS) {
-                last_flush = Instant::now();
-                failed = vm.flush_file(file).is_err();
-            }
-            if failed {
-                break true;
-            }
-        };
-        if failed {
-            warn!("SD log: write failed, reopening the card in {} s", RETRY_S);
-            let _ = vm.close_file(file);
-            mark_uninit(&vm);
-            Timer::after(Duration::from_secs(RETRY_S)).await;
+            Err(e) => warn!("SD log: self-test/open FAIL {:?}", e),
         }
+        let (mut recovered, _) = vm.free();
+        recovered.mark_card_uninit();
+        card = recovered;
+        let (queued, dropped) = buffer_status();
+        warn!("SD log: reopening in {} s; buffered {} bytes; dropped {} lines since boot", RETRY_S, queued, dropped);
+        Timer::after(Duration::from_secs(RETRY_S)).await;
     }
 }

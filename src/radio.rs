@@ -103,7 +103,7 @@ impl LoraRadio {
             chip: Sx1262,
             tcxo_ctrl: Some(TcxoCtrlVoltage::Ctrl1V8),
             use_dcdc: true,
-            rx_boost: false,
+            rx_boost: cfg!(feature = "radio-rx-boost"),
         };
         // `false` = private network: LoRa sync word 0x1424
         let mut lora = LoRa::new(Sx126x::new(device, iv, config), false, Delay).await?;

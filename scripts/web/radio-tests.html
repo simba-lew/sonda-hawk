@@ -8,53 +8,71 @@
 <section><h2>Połączenie</h2><p id="status">Oczekiwanie na USB…</p><p id="cfg">869,525 MHz · SF7 · BW125 · CR4/5 · CRC</p>
 <button id="check">Sprawdź firmware</button><span id="ready">Brak potwierdzenia trybu testowego</span>
 <div class="grid"><label>Heltec — moc zadana<select id="gp"></select></label><label>T-Beam — moc zadana<select id="bp"></select></label></div>
-<button id="apply">Zastosuj ustawienia obu urządzeń</button><p id="powerstatus">Moc niepotwierdzona</p><small>Potwierdzenie oznacza ustawienie programowe, nie pomiar mocy RF. 22 dBm dostępne wyłącznie po świadomym uruchomieniu opcji laboratoryjnej.</small></section>
+<button id="applyGround">Ustaw Heltec lokalnie</button><button id="applyBalloon">Ustaw T-Beam (do 3 żądań)</button><button id="apply">Ustaw oba (Heltec pierwszy)</button><p id="powerstatus">Moc niepotwierdzona</p><p class="warn" id="powerwarning"></p><small>Potwierdzenie oznacza ustawienie programowe, nie pomiar mocy RF. 22 dBm dostępne wyłącznie po świadomym uruchomieniu opcji laboratoryjnej.</small></section>
 <section><h2>Eksperyment</h2><div class="grid">
 <label>ID testu<input id="tid" value="T1.1" maxlength="60"></label><label>Odległość [m]<input id="dist" type="number" min="0" value="500"></label>
 <label>Orientacja<select id="ori"><option>0°</option><option>45°</option><option>90° A</option><option>90° B</option><option>180°</option><option>obrót</option><option>kołysanie</option></select></label>
-<label>RS41<select id="rs"><option>ON</option><option>OFF</option></select></label><label>Wysokość anteny GS [m]<input id="hg" type="number" min="0" step=".1" value="2"></label><label>Wysokość anteny gondoli [m]<input id="hb" type="number" min="0" step=".1" value="2"></label>
-<label>Liczba prób<input id="count" type="number" min="1" max="200" value="30"></label><label>Odstęp między próbami [s]<input id="interval" type="number" min="5" max="120" value="5"></label>
+<label>RS41<select id="rs"><option>ON</option><option>OFF</option></select></label><label>Wysokość anteny GS [m]<input id="hg" type="number" min="0" step=".1" value="1.5"></label><label>Wysokość anteny gondoli [m]<input id="hb" type="number" min="0" step=".1" value="7"></label>
+<label>RX Boost T-Beama (deklarowane)<select id="bboost"><option value="">Nieznany</option><option value="1">ON</option><option value="0">OFF</option></select></label><label>Tryb pomiaru<select id="mode"><option value="single">Pojedynczy POKE (jak poprzednio)</option><option value="retry">Okno ~5 s / do 3 POKE</option></select></label><label>Liczba prób<input id="count" type="number" min="1" max="200" value="30"></label><label>Odstęp między próbami [s]<input id="interval" type="number" min="5" max="120" value="5"></label>
 </div><label>Uwagi<textarea id="notes" rows="2"></textarea></label>
 <button id="start" disabled>Rozpocznij serię POKE</button><button id="stop" disabled>Zatrzymaj</button><p id="progress">Nie rozpoczęto</p></section>
 <section><h2>Wyniki aktualnej serii</h2><div class="grid">
 <div><small>Uplink RSSI / SNR</small><div class="value" id="up">—</div></div><div><small>Downlink RSSI / SNR</small><div class="value" id="down">—</div></div>
-<div><small>Skuteczność POKE/PONG</small><div class="value" id="pdr">—</div></div><div><small>RTT ostatniego sukcesu</small><div class="value" id="rtt">—</div></div></div>
-<p><small>Brak odpowiedzi nie pozwala ustalić, w którym kierunku pakiet zaginął. PDR tutaj dotyczy pełnej wymiany POKE/PONG, nie osobno uplinku i downlinku.</small></p>
+<div><small>Skuteczność POKE/PONG</small><div class="value" id="pdr">—</div></div><div><small>Odpowiedź przed ponowieniem</small><div class="value" id="first">—</div></div><div><small>RTT ostatniej udanej transmisji</small><div class="value" id="rtt">—</div></div></div>
+<p><small>Brak odpowiedzi nie pozwala ustalić, w którym kierunku pakiet zaginął. PDR tutaj dotyczy pełnej wymiany POKE/PONG (w trybie retry całego okna), nie osobno uplinku i downlinku. Pierwsze i kolejne transmisje są zachowane w logu.</small></p>
 <canvas id="chart" width="1000" height="250"></canvas><small style="color:#75bbfa">Uplink RSSI</small> · <small style="color:#f2bb76">Downlink RSSI</small>
 </section>
-<section><h2>Historia i eksport</h2><button id="csv">Eksport CSV</button><button id="json">Eksport JSON</button><label>Wczytaj zapis JSON lub log panelu<input id="load" type="file" accept=".json,.log,.txt"></label><div class="scroll"><table><thead><tr><th>UTC</th><th>Test</th><th>Próba</th><th>TX</th><th>RX</th><th>UL dBm/dB</th><th>DL dBm/dB</th><th>RTT ms</th></tr></thead><tbody id="rows"></tbody></table></div><pre id="events"></pre></section>
+<section><h2>Historia i eksport</h2><button id="csv">Eksport CSV</button><button id="json">Eksport JSON</button><label>Wczytaj zapis JSON lub log panelu<input id="load" type="file" accept=".json,.log,.txt"></label><div class="scroll"><table><thead><tr><th>UTC</th><th>Test</th><th>Próba</th><th>TX</th><th>TX próby</th><th>RX</th><th>UL dBm/dB</th><th>DL dBm/dB</th><th>RTT ms</th></tr></thead><tbody id="rows"></tbody></table></div><pre id="events"></pre></section>
 <script>
 "use strict";
 const TOKEN="__TOKEN__",ALLOW22=__ALLOW22__;
 const el=id=>document.getElementById(id);
-let connected=false,ready=false,gpower=null,bpower=null,active=null,pending=null,records=[],busy=false,runGeneration=0;
+let connected=false,ready=false,gpower=null,bpower=null,active=null,pending=null,records=[],busy=false,runGeneration=0,lastBpower=null,powerFailed=false,gboost=null;
 const powers=ALLOW22?[-9,0,10,20,22]:[-9,0,10,20];
-for(const id of ["gp","bp"]){for(const p of powers){const o=new Option(p+" dBm",String(p));el(id).add(o)}el(id).value="10"}
+for(const id of ["gp","bp"]){for(const p of powers){const o=new Option(p+" dBm",String(p));el(id).add(o)}el(id).value=id==="gp"?"20":"10"}
 function event(s){el("events").textContent=(new Date().toISOString()+" "+s+"\n"+el("events").textContent).slice(0,12000)}
 async function post(path,payload){const r=await fetch(path,{method:"POST",headers:{"X-Token":TOKEN,"Content-Type":"application/json"},body:JSON.stringify(payload)});if(!r.ok)throw Error(await r.text())}
 const cmd=command=>post("/cmd",{cmd:command});
 const wait=ms=>new Promise(r=>setTimeout(r,ms));
 async function until(fn,ms=8500){const end=Date.now()+ms;while(Date.now()<end){if(fn())return;await wait(100)}throw Error("Brak potwierdzenia")}
-function controls(){el("start").disabled=!connected||!ready||busy||!!active||gpower===null||bpower===null||gpower!==+el("gp").value||bpower!==+el("bp").value;el("apply").disabled=!connected||!ready||busy||!!active;el("check").disabled=!connected||busy||!!active;el("stop").disabled=!active;el("powerstatus").textContent="Potwierdzone ustawienia: Heltec "+(gpower??"—")+" dBm / T-Beam "+(bpower??"—")+" dBm";for(const id of ["gp","bp","tid","dist","ori","rs","hg","hb","count","interval","notes"])el(id).disabled=!!active||busy}
+function controls(){
+const locked=!connected||!ready||busy||!!active;
+el("start").disabled=locked;
+for(const id of ["apply","applyGround","applyBalloon"])el(id).disabled=locked;
+el("check").disabled=!connected||busy||!!active;el("stop").disabled=!active;
+el("powerstatus").textContent="Potwierdzone ustawienia: Heltec "+(gpower??"nieznana")+" dBm / T-Beam "+(bpower??"nieznana")+" dBm";
+el("powerwarning").textContent=(gpower!==+el("gp").value||bpower!==+el("bp").value)?"Można mierzyć mimo braku potwierdzenia. W CSV moc nieznana pozostanie pusta; zadane wartości są zapisane osobno.":"";
+for(const id of ["gp","bp","tid","dist","ori","rs","hg","hb","count","interval","notes","mode","bboost"])el(id).disabled=!!active||busy;
+}
 el("gp").onchange=el("bp").onchange=controls;
-el("check").onclick=async()=>{try{ready=false;gpower=bpower=null;await cmd("teststatus");await until(()=>ready,3000)}catch(e){event(e.message)}controls()};
-el("apply").onclick=async()=>{busy=true;controls();try{
-const g=+el("gp").value,b=+el("bp").value;
-// Configure remote side while ground still uses its previous setpoint.
-bpower=null;await cmd("bt"+b);await until(()=>bpower===b);
-gpower=null;await cmd("tx"+g);await until(()=>gpower===g,3500);
-}catch(e){event("Ustawienie mocy: "+e.message)}finally{busy=false;controls()}};
+el("check").onclick=async()=>{try{ready=false;gpower=bpower=gboost=null;await cmd("teststatus");await until(()=>ready,3000)}catch(e){event(e.message)}controls()};
+async function setGround(){const g=+el("gp").value;gpower=null;await cmd("tx"+g);await until(()=>gpower===g,3500)}
+async function setBalloon(){const b=+el("bp").value;bpower=null;
+for(let i=1;i<=3;i++){
+if(!connected||!ready)throw Error("Brak połączenia");
+powerFailed=false;event("T-Beam: żądanie "+i+"/3");
+await cmd("bt"+b);
+try{await until(()=>bpower===b||powerFailed,8500)}catch(e){throw Error("Brak wyniku transakcji; sprawdź USB")}
+if(bpower===b)return;
+if(i<3)await wait(300+i*173);
+}
+throw Error("Moc T-Beam nieznana — pomiar nadal dostępny");
+}
+async function applyPower(fn){busy=true;controls();try{await fn()}catch(e){event("Ustawienie mocy: "+e.message)}finally{busy=false;controls()}}
+el("applyGround").onclick=()=>applyPower(setGround);
+el("applyBalloon").onclick=()=>applyPower(setBalloon);
+el("apply").onclick=()=>applyPower(async()=>{await setGround();await setBalloon()});
 const source=new EventSource("/events");
-source.addEventListener("status",e=>{const s=JSON.parse(e.data);connected=s.connected;el("status").textContent=s.detail;if(!connected){ready=false;gpower=bpower=null;if(active)active.cancel=true}controls()});
-source.onerror=()=>{connected=false;ready=false;gpower=bpower=null;if(active)active.cancel=true;controls()};
+source.addEventListener("status",e=>{const s=JSON.parse(e.data);connected=s.connected;el("status").textContent=s.detail;if(!connected){ready=false;gpower=bpower=gboost=null;if(active)active.cancel=true}controls()});
+source.onerror=()=>{connected=false;ready=false;gpower=bpower=gboost=null;if(active)active.cancel=true;controls()};
 source.addEventListener("line",e=>{const x=JSON.parse(e.data);if(x.source!=="tbeam")return;const l=x.line;let m;
-if((m=/RANGE_READY ground (-?\d+) dBm/.exec(l))){if(Date.now()-x.ts*1000<3000){ready=true;gpower=+m[1];el("ready").textContent="Firmware testowy potwierdzony";controls()}}
+if((m=/RANGE_READY ground (-?\d+) dBm v2 boost ([01])/.exec(l))){if(Date.now()-x.ts*1000<3000){ready=true;gpower=+m[1];gboost=+m[2];el("ready").textContent="Firmware v2 potwierdzony · RX Boost Heltec "+(gboost?"ON":"OFF");controls()}}
 else if((m=/RANGE_GROUND_POWER (-?\d+) dBm/.exec(l))){if(busy&&Date.now()-x.ts*1000<4000){gpower=+m[1];controls()}}
-else if((m=/RANGE_BALLOON_POWER #\d+ (-?\d+) dBm/.exec(l))){if(busy&&Date.now()-x.ts*1000<8500){bpower=+m[1];controls()}}
-else if(/RANGE_BALLOON_FAILED/.test(l)&&busy){event(l)}
+else if((m=/RANGE_BALLOON_POWER #\d+ (-?\d+) dBm/.exec(l))){if(busy&&Date.now()-x.ts*1000<8500){bpower=+m[1];lastBpower=bpower;controls()}}
+else if(/RANGE_BALLOON_FAILED/.test(l)&&busy){powerFailed=true;event(l)}
 if(!pending||x.ts*1000<pending.started-100)return;
 if((m=/poke #(\d+) requested/.exec(l)))pending.id=+m[1];
-if((m=/RANGE_TX #(\d+) (ok|error)/.exec(l))&&pending.id===+m[1])pending.tx=m[2];
+if((m=/RANGE_TX #(\d+) (ok|error)/.exec(l))&&pending.id===+m[1]){pending.tx_attempts++;if(m[2]==="ok"){pending.tx_ok_attempts++;pending.tx="ok"}else if(pending.tx!=="ok")pending.tx="error";}
 if((m=/POKE reply #(\d+) after (\d+) ms: the balloon heard us at (-?\d+) dBm, SNR (-?[\d.]+) dB; we heard it at (-?\d+) dBm, SNR (-?[\d.]+) dB/.exec(l))&&pending.id===+m[1]){
 Object.assign(pending,{rx:"ok",rtt_ms:+m[2],ul_rssi:+m[3],ul_snr:+m[4],dl_rssi:+m[5],dl_snr:+m[6],done:true});
 }
@@ -63,14 +81,14 @@ if((m=/no reply to poke #(\d+)/.exec(l))&&pending.id===+m[1]){pending.rx="timeou
 function meta(){const id=el("tid").value.trim();const n=+el("count").value,interval=+el("interval").value;
 if(!/^[A-Za-z0-9._-]{1,60}$/.test(id)||!Number.isInteger(n)||n<1||n>200||!Number.isFinite(interval)||interval<5||interval>120)throw Error("Sprawdź ID, liczbę prób i odstęp");
 for(const k of ["dist","hg","hb"])if(el(k).value===""||!Number.isFinite(+el(k).value)||+el(k).value<0)throw Error("Nieprawidłowa odległość/wysokość");
-return {id,session:new Date().toISOString(),distance_m:+el("dist").value,orientation:el("ori").value,rs41:el("rs").value,ground_height_m:+el("hg").value,balloon_height_m:+el("hb").value,ground_tx_dbm:gpower,balloon_tx_dbm:bpower,frequency_hz:869525000,sf:7,bw_hz:125000,cr:"4/5",notes:el("notes").value.slice(0,500),count:n,interval_s:interval}}
+return {id,session:new Date().toISOString(),distance_m:+el("dist").value,orientation:el("ori").value,rs41:el("rs").value,ground_height_m:+el("hg").value,balloon_height_m:+el("hb").value,ground_tx_dbm:gpower,balloon_tx_dbm:bpower,ground_requested_dbm:+el("gp").value,balloon_requested_dbm:+el("bp").value,balloon_last_confirmed_dbm:lastBpower,measurement_mode:el("mode").value,ground_rx_boost:gboost,balloon_rx_boost_declared:el("bboost").value===""?null:+el("bboost").value,frequency_hz:869525000,sf:7,bw_hz:125000,cr:"4/5",notes:el("notes").value.slice(0,500),count:n,interval_s:interval}}
 el("start").onclick=async()=>{if(active||!ready||!connected||busy)return;let a;try{a=meta()}catch(e){event(e.message);return}
 active=a;controls();const gen=++runGeneration;let aborted=false;try{
 await post("/radio-marker",{...a,event:"start"});
 for(let i=1;i<=a.count&&!a.cancel&&connected;i++){
-const started=Date.now();pending={started,id:null,tx:"unknown",rx:"unknown",done:false};
-try{await cmd("poke");await until(()=>pending.done,4500)}catch(e){event("Próba "+i+": "+e.message)}
-const p=pending;pending=null;const row={...a,utc:new Date(started).toISOString(),attempt:i,poke_id:p.id,tx:p.tx,rx:p.rx,rtt_ms:p.rtt_ms??null,ul_rssi:p.ul_rssi??null,ul_snr:p.ul_snr??null,dl_rssi:p.dl_rssi??null,dl_snr:p.dl_snr??null};
+const started=Date.now();pending={started,id:null,tx:"unknown",rx:"unknown",done:false,tx_attempts:0,tx_ok_attempts:0};
+try{await cmd(a.measurement_mode==="retry"?"poke5":"poke");await until(()=>pending.done,a.measurement_mode==="retry"?7000:4500)}catch(e){event("Próba "+i+": "+e.message)}
+const p=pending;pending=null;const row={...a,utc:new Date(started).toISOString(),attempt:i,poke_id:p.id,tx:p.tx,rx:p.rx,tx_attempts:p.tx_attempts,tx_ok_attempts:p.tx_ok_attempts,window_elapsed_ms:Date.now()-started,rtt_ms:p.rtt_ms??null,ul_rssi:p.ul_rssi??null,ul_snr:p.ul_snr??null,dl_rssi:p.dl_rssi??null,dl_snr:p.dl_snr??null};
 records.push(row);await post("/radio-marker",{id:a.id,event:"sample",sample:row});render();el("progress").textContent=i+"/"+a.count;
 if(i<a.count&&!a.cancel)await wait(Math.max(0,a.interval_s*1000-(Date.now()-started)));
 }
@@ -79,13 +97,13 @@ aborted=!!a.cancel||!connected;
 };
 el("stop").onclick=()=>{if(active){active.cancel=true;el("progress").textContent="Zatrzymywanie po bieżącej próbie…"}};
 function render(){const a=active||records.at(-1),r=a?records.filter(x=>x.session===a.session):[],ok=r.filter(x=>x.rx==="ok"),tx=r.filter(x=>x.tx==="ok"),last=ok.at(-1);
-el("up").textContent=last?last.ul_rssi+" / "+last.ul_snr:"—";el("down").textContent=last?last.dl_rssi+" / "+last.dl_snr:"—";el("rtt").textContent=last?last.rtt_ms+" ms":"—";el("pdr").textContent=tx.length?(100*ok.filter(x=>x.tx==="ok").length/tx.length).toFixed(1)+"% ("+ok.filter(x=>x.tx==="ok").length+"/"+tx.length+")":"—";
-const body=el("rows");body.replaceChildren();for(const x of records.slice(-500).reverse()){const tr=document.createElement("tr");for(const v of [x.utc,x.id,x.attempt,x.tx,x.rx,x.ul_rssi==null?"—":x.ul_rssi+" / "+x.ul_snr,x.dl_rssi==null?"—":x.dl_rssi+" / "+x.dl_snr,x.rtt_ms??"—"]){const td=document.createElement("td");td.textContent=v;tr.append(td)}body.append(tr)}
+el("up").textContent=last?last.ul_rssi+" / "+last.ul_snr:"—";el("down").textContent=last?last.dl_rssi+" / "+last.dl_snr:"—";el("rtt").textContent=last?last.rtt_ms+" ms":"—";el("pdr").textContent=r.length?(100*ok.length/r.length).toFixed(1)+"% ("+ok.length+"/"+r.length+")":"—";const first=ok.filter(x=>(x.tx_attempts??(x.measurement_mode==="retry"?0:1))===1).length;el("first").textContent=r.length?(100*first/r.length).toFixed(1)+"% ("+first+"/"+r.length+")":"—";
+const body=el("rows");body.replaceChildren();for(const x of records.slice(-500).reverse()){const tr=document.createElement("tr");for(const v of [x.utc,x.id,x.attempt,x.tx,x.tx_attempts??"—",x.rx,x.ul_rssi==null?"—":x.ul_rssi+" / "+x.ul_snr,x.dl_rssi==null?"—":x.dl_rssi+" / "+x.dl_snr,x.rtt_ms??"—"]){const td=document.createElement("td");td.textContent=v;tr.append(td)}body.append(tr)}
 const ctx=el("chart").getContext("2d");ctx.clearRect(0,0,1000,250);ctx.font="12px system-ui";ctx.fillStyle="#aab8ca";for(let v=-140;v<=-40;v+=20){const y=12+(-40-v)*2.1;ctx.fillText(v,4,y+4);ctx.strokeStyle="#354153";ctx.beginPath();ctx.moveTo(40,y);ctx.lineTo(990,y);ctx.stroke()}
 for(const [field,color] of [["ul_rssi","#75bbfa"],["dl_rssi","#f2bb76"]]){ctx.strokeStyle=color;ctx.fillStyle=color;let prev=null;r.forEach((v,i)=>{if(v[field]==null){prev=null;return}const x=40+i*950/Math.max(1,r.length-1),y=12+(-40-v[field])*2.1;if(prev){ctx.beginPath();ctx.moveTo(...prev);ctx.lineTo(x,y);ctx.stroke()}ctx.beginPath();ctx.arc(x,y,3,0,Math.PI*2);ctx.fill();prev=[x,y]})}}
 function save(ext,content,type){const stamp=new Date().toISOString().replace(/[:.]/g,"-"),id=(records.at(-1)?.id||"session").replace(/[^A-Za-z0-9._-]/g,"_");const url=URL.createObjectURL(new Blob([content],{type})),a=document.createElement("a");a.href=url;a.download="hawkeye-radio-"+id+"-"+stamp+"."+ext;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)}
 el("json").onclick=()=>save("json",JSON.stringify(records,null,2),"application/json");
-el("csv").onclick=()=>{const keys=["utc","session","id","attempt","poke_id","distance_m","orientation","rs41","ground_height_m","balloon_height_m","ground_tx_dbm","balloon_tx_dbm","frequency_hz","sf","bw_hz","cr","tx","rx","ul_rssi","ul_snr","dl_rssi","dl_snr","rtt_ms","notes"];const esc=v=>'"'+String(v??"").replace(/"/g,'""').replace(/^[=+@]/,"'$&")+'"';save("csv",[keys.join(","),...records.map(r=>keys.map(k=>esc(r[k])).join(","))].join("\r\n"),"text/csv")};
+el("csv").onclick=()=>{const keys=["utc","session","id","attempt","poke_id","distance_m","orientation","rs41","ground_height_m","balloon_height_m","ground_tx_dbm","balloon_tx_dbm","frequency_hz","sf","bw_hz","cr","tx","rx","ul_rssi","ul_snr","dl_rssi","dl_snr","rtt_ms","notes","measurement_mode","ground_rx_boost","balloon_rx_boost_declared","ground_requested_dbm","balloon_requested_dbm","balloon_last_confirmed_dbm","tx_attempts","tx_ok_attempts","window_elapsed_ms"];const esc=v=>'"'+String(v??"").replace(/"/g,'""').replace(/^[=+@]/,"'$&")+'"';save("csv",[keys.join(","),...records.map(r=>keys.map(k=>esc(r[k])).join(","))].join("\r\n"),"text/csv")};
 el("load").onchange=async()=>{if(active)return;try{const text=await el("load").files[0].text();let data;if(text.trimStart().startsWith("["))data=JSON.parse(text);else data=text.split("\n").filter(l=>l.includes("[RANGE_MARKER] ")).map(l=>JSON.parse(l.split("[RANGE_MARKER] ")[1])).filter(x=>x.event==="sample").map(x=>x.sample);if(!Array.isArray(data)||data.some(x=>!x||typeof x.session!=="string"))throw Error("Niepoprawny zapis");records=data;render()}catch(e){event(e.message)}};
 controls();render();
 </script></body></html>

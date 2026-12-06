@@ -251,7 +251,7 @@ def make_handler(hub, token, host_names, arm_window_s, radio_test=False, allow_2
             except (ValueError, KeyError, TypeError):
                 return self._reply(400, "bad request")
             if radio_test:
-                allowed = {"poke", "teststatus"} | {f"{prefix}{power}" for prefix in ("tx", "bt") for power in (-9, 0, 10, 20)}
+                allowed = {"poke", "poke5", "teststatus"} | {f"{prefix}{power}" for prefix in ("tx", "bt") for power in (-9, 0, 10, 20)}
                 if allow_22:
                     allowed |= {"tx22", "bt22"}
                 if command not in allowed:
