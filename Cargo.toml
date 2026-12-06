@@ -51,4 +51,7 @@ balloon = []
 ground = []
 # Ground-only RF diagnostics; build both roles with this feature, NEVER fly it.
 radio-test = []
+# Optional A/B variants; both are deliberately ground-only.
+radio-rx-boost = ["radio-test"]
+radio-local-log = ["radio-test"]
 default = []
