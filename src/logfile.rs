@@ -205,6 +205,7 @@ fn open_log(
             return Err(card_error("close root dir", e));
         }
         return Ok(file);
+    }
     Err(SdError::NoFreeName)
 }
 
