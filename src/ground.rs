@@ -128,7 +128,7 @@ pub async fn ground_task(mut radio: LoraRadio, mut console: Console, rng: Trng) 
                     #[cfg(feature = "radio-test")]
                     {
                         if input == b"teststatus" {
-                            info!("RANGE_READY ground {} dBm v2", radio.test_power());
+                            info!("RANGE_READY ground {} dBm v2 boost {}", radio.test_power(), cfg!(feature = "radio-rx-boost") as u8);
                             continue;
                         }
                         if matches!(input, b"arm" | b"fire" | b"disarm") {
