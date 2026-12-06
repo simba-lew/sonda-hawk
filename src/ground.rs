@@ -45,6 +45,8 @@ struct PendingPoke {
     tries: u8,
     /// When the poke was last sent, for the round-trip time.
     sent_at: Instant,
+    // Diagnostic-only bounded retry window; ordinary poke remains unchanged.
+    retry_window: bool,
 }
 
 /// Runs the ground station. The serial monitor (`console`) is polled between radio receives.
@@ -87,14 +89,15 @@ pub async fn ground_task(mut radio: LoraRadio, mut console: Console, rng: Trng) 
             }
         } else if pending.is_none() && poke_pending.is_some() && due(next_cmd_at) {
             let k = poke_pending.as_mut().expect("checked above");
-            if k.tries >= (if cfg!(feature = "radio-test") { 1 } else { GROUND_MAX_TRIES }) {
+            if k.tries >= (if cfg!(feature = "radio-test") { if k.retry_window { 3 } else { 1 } } else { GROUND_MAX_TRIES }) {
                 warn!(">>> no reply to poke #{} after {} tries", k.id, k.tries);
                 poke_pending = None;
                 Ok(())
             } else {
                 k.tries += 1;
                 k.sent_at = Instant::now();
-                next_cmd_at = Instant::now() + Duration::from_millis(GROUND_COMMAND_RETRY_MS);
+                let retry_ms = if cfg!(feature = "radio-test") && k.retry_window { 1_500 } else { GROUND_COMMAND_RETRY_MS };
+                next_cmd_at = Instant::now() + Duration::from_millis(retry_ms);
                 let result = radio.send(&poke::encode_poke(k.id)).await;
                 #[cfg(feature = "radio-test")]
                 info!("RANGE_TX #{} {}", k.id, if result.is_ok() { "ok" } else { "error" });
@@ -125,7 +128,7 @@ pub async fn ground_task(mut radio: LoraRadio, mut console: Console, rng: Trng) 
                     #[cfg(feature = "radio-test")]
                     {
                         if input == b"teststatus" {
-                            info!("RANGE_READY ground {} dBm", radio.test_power());
+                            info!("RANGE_READY ground {} dBm v2", radio.test_power());
                             continue;
                         }
                         if matches!(input, b"arm" | b"fire" | b"disarm") {
@@ -158,10 +161,19 @@ pub async fn ground_task(mut radio: LoraRadio, mut console: Console, rng: Trng) 
                             }
                             continue;
                         }
-                        if input == b"poke" && poke_pending.is_some() {
+                        if (input == b"poke" || input == b"poke5") && poke_pending.is_some() {
                             warn!("RANGE: wait for current poke");
                             continue;
                         }
+                    }
+                    #[cfg(feature = "radio-test")]
+                    if input == b"poke5" {
+                        let id = rng.random() as u16;
+                        info!(">>> poke #{} requested", id);
+                        poke_pending = Some(PendingPoke { id, tries: 0, sent_at: Instant::now(), retry_window: true });
+                        next_cmd_at = Instant::now();
+                        send_now = true;
+                        continue;
                     }
                     let request = match input {
                         b"" => None,
@@ -183,7 +195,7 @@ pub async fn ground_task(mut radio: LoraRadio, mut console: Console, rng: Trng) 
                         b"poke" => {
                             let id = rng.random() as u16;
                             info!(">>> poke #{} requested", id);
-                            poke_pending = Some(PendingPoke { id, tries: 0, sent_at: Instant::now() });
+                            poke_pending = Some(PendingPoke { id, tries: 0, sent_at: Instant::now(), retry_window: false });
                             next_cmd_at = Instant::now();
                             send_now = true; // do not wait for a time slot
                             None
