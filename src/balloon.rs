@@ -137,6 +137,8 @@ pub async fn balloon_task(mut radio: LoraRadio, rng: Trng) -> ! {
     info!("role: BALLOON, telemetry every {} ms", TELEMETRY_PERIOD_MS);
     #[cfg(feature = "radio-test")]
     warn!("RADIO TEST ONLY: actuator and failsafe disabled; never fly this image");
+    #[cfg(feature = "radio-test")]
+    info!("RANGE_CONFIG balloon rx_boost {}", cfg!(feature = "radio-rx-boost") as u8);
     let mut seq: u16 = 0;
     let mut next_state = Instant::now() + Duration::from_secs(STATE_PERIOD_S);
     let mut announced = state_key();
@@ -254,5 +256,21 @@ pub async fn balloon_task(mut radio: LoraRadio, rng: Trng) -> ! {
                 }
             }
         }
+    }
+}
+
+/// Optional ground-test snapshot stream: does not send anything over LoRa.
+/// GPS and BME280 tasks already maintain the latest readings.
+#[cfg(feature = "radio-local-log")]
+#[embassy_executor::task]
+pub async fn local_sample_task() {
+    let mut seq = 0u32;
+    loop {
+        let g = gps::now();
+        let e = env::environment();
+        info!("LOCAL_SAMPLE #{} fix {} lat_e6 {} lon_e6 {} alt_dm {} sats {} env_valid {} pressure_pa {} temp_c100 {} humidity_c100 {}",
+            seq, g.fix, g.lat_e6, g.lon_e6, g.alt_dm, g.sats, e.valid, e.pressure_pa, e.temp_c100, e.humidity_c100);
+        seq = seq.wrapping_add(1);
+        Timer::after(Duration::from_secs(2)).await;
     }
 }
