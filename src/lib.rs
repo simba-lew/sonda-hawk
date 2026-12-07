@@ -24,6 +24,8 @@ pub mod logfile;
 pub mod ping;
 pub mod poke;
 pub mod radio;
+#[cfg(feature = "radio-test")]
+pub mod range_power;
 #[cfg(feature = "balloon")]
 pub mod sensors;
 pub mod state;

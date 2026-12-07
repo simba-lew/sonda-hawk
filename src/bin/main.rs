@@ -59,7 +59,11 @@ async fn main(spawner: Spawner) -> ! {
                 spawner.spawn(hawkeye::logfile::sd_log_task(sd_spi).expect("spawn sd log"));
             })
         });
+        #[cfg(not(feature = "radio-test"))]
         spawner.spawn(hawkeye::balloon::burn_task(hw.burn_pin, hw.rtc).expect("spawn burn"));
+        // Test build: keep the output low and never start the actuator or failsafe task.
+        #[cfg(feature = "radio-test")]
+        let _held_inactive_pin = hw.burn_pin;
         spawner.spawn(hawkeye::sensors::gps::gps_task(hw.gps_uart).expect("spawn gps"));
         spawner.spawn(hawkeye::sensors::env::env_task(hw.sensor_i2c).expect("spawn env"));
         hawkeye::balloon::balloon_task(radio, hw.rng).await

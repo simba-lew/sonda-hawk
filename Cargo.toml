@@ -49,4 +49,6 @@ opt-level     = 's'
 #   cargo build --release --features ground     ground station
 balloon = []
 ground = []
+# Ground-only RF diagnostics; build both roles with this feature, NEVER fly it.
+radio-test = []
 default = []
