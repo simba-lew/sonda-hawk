@@ -11,7 +11,9 @@ use core::fmt::Write;
 use critical_section::Mutex;
 use embassy_time::{Delay, Duration, Instant, Timer};
 use embedded_hal_bus::spi::ExclusiveDevice;
-use embedded_sdmmc::{Block, BlockDevice, BlockIdx, Mode, SdCard, TimeSource, Timestamp, VolumeIdx, VolumeManager};
+use embedded_sdmmc::{
+    Block, BlockDevice, BlockIdx, Mode, RawVolume, SdCard, TimeSource, Timestamp, VolumeIdx, VolumeManager,
+};
 use esp_hal::gpio::Output;
 use esp_hal::spi::master::Spi;
 use esp_hal::Blocking;
@@ -166,20 +168,40 @@ fn check_fat(vm: &VolumeManager<SdCard<SdSpi, Delay>, NoClock>) -> Result<(), Sd
 /// Opens the next unused `Lnnnn.TXT` in the root directory of the first volume.
 fn open_log(
     vm: &VolumeManager<SdCard<SdSpi, Delay>, NoClock>,
+    volume: &mut Option<RawVolume>,
     name: &mut heapless::String<12>,
 ) -> Result<embedded_sdmmc::RawFile, SdError> {
     check_fat(vm)?;
-    let volume = vm.open_raw_volume(VolumeIdx(0)).map_err(|e| card_error("open volume", e))?;
-    let root = vm.open_root_dir(volume).map_err(|e| card_error("open root dir", e))?;
+    let vol = match *volume {
+        Some(v) => v,
+        None => {
+            let v = vm.open_raw_volume(VolumeIdx(0)).map_err(|e| card_error("open volume", e))?;
+            *volume = Some(v);
+            v
+        }
+    };
+    let root = vm.open_root_dir(vol).map_err(|e| card_error("open root dir", e))?;
+    let mut result = Err(SdError::NoFreeName);
     for n in 1..=MAX_FILES {
         name.clear();
         let _ = write!(name, "L{:04}.TXT", n);
         // `ReadWriteCreate` fails if the file exists
         if let Ok(file) = vm.open_file_in_dir(root, name.as_str(), Mode::ReadWriteCreate) {
-            return Ok(file);
+            result = Ok(file);
+            break;
         }
     }
-    Err(SdError::NoFreeName)
+    let _ = vm.close_dir(root);
+    result
+}
+
+/// Closes the volume so the next `open_log` reads the card afresh.
+fn close_volume_or_keep(vm: &VolumeManager<SdCard<SdSpi, Delay>, NoClock>, volume: &mut Option<RawVolume>) {
+    if let Some(v) = *volume {
+        if vm.close_volume(v).is_ok() {
+            *volume = None;
+        }
+    }
 }
 
 /// Writes the log buffer to the SD card, for the whole run.
@@ -187,12 +209,14 @@ fn open_log(
 pub async fn sd_log_task(spi: SdSpi) {
     let vm = VolumeManager::new(SdCard::new(spi, Delay), NoClock);
     let mut chunk = [0u8; 256];
+    let mut volume: Option<RawVolume> = None;
     loop {
         let mut name = heapless::String::<12>::new();
-        let file = match open_log(&vm, &mut name) {
+        let file = match open_log(&vm, &mut volume, &mut name) {
             Ok(f) => f,
             Err(e) => {
                 warn!("SD log: card not usable ({:?}), retrying in {} s", e, RETRY_S);
+                close_volume_or_keep(&vm, &mut volume);
                 mark_uninit(&vm);
                 Timer::after(Duration::from_secs(RETRY_S)).await;
                 continue;
@@ -225,6 +249,7 @@ pub async fn sd_log_task(spi: SdSpi) {
         if failed {
             warn!("SD log: write failed, reopening the card in {} s", RETRY_S);
             let _ = vm.close_file(file);
+            close_volume_or_keep(&vm, &mut volume);
             mark_uninit(&vm);
             Timer::after(Duration::from_secs(RETRY_S)).await;
         }
