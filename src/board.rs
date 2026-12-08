@@ -8,7 +8,7 @@
 //!   console UART0 RX GPIO44 (the USB-UART bridge), burn pin GPIO35 (white LED, active HIGH)
 //!
 //! `--features balloon`: LilyGO T-Beam S3 Supreme.
-//!   radio  SCK 12, MISO 13, MOSI 11, NSS 10, RESET 5, BUSY 4, DIO1 1 (antenna switch on DIO2)
+//!   radio  SCK 12, MISO 13, MOSI 11, CS 10, RESET 5, BUSY 4, DIO1 1 (antenna switch on DIO2)
 //!   GPS    UART1, module TX -> GPIO9, module RX -> GPIO8 (u-blox), 9600 baud
 //!   power  the radio (ALDO3) and the GPS (ALDO4) are switched on by the AXP2101 PMU (I2C SDA 42,
 //!          SCL 41, address 0x34); without it the radio does not answer
@@ -17,24 +17,24 @@
 //!   burn   config::BURN_PIN
 
 use esp_hal::clock::CpuClock;
-#[cfg(feature = "balloon")]
-use esp_hal::gpio::AnyPin;
+use esp_hal::Blocking;
 use esp_hal::gpio::{Input, InputConfig, Level, Output, OutputConfig};
 use esp_hal::rng::{Trng, TrngSource};
 use esp_hal::spi::master::{Config as SpiConfig, Spi};
 use esp_hal::spi::Mode;
 use esp_hal::time::Rate;
 use esp_hal::timer::timg::TimerGroup;
+use esp_hal::uart::{Config as UartConfig, Uart};
 use static_cell::StaticCell;
 
 #[cfg(feature = "ground")]
-use esp_hal::{uart::{Config as UartConfig, Uart, UartRx}, Blocking};
+use esp_hal::{uart::UartRx};
 #[cfg(feature = "balloon")]
 use embassy_time::{Duration, Timer};
 #[cfg(feature = "balloon")]
 use log::{error, info};
 #[cfg(feature = "balloon")]
-use esp_hal::{i2c::master::I2c, rtc_cntl::Rtc, uart::{Config as UartConfig, Uart}, Async, Blocking};
+use esp_hal::{gpio::AnyPin, i2c::master::I2c, rtc_cntl::Rtc, Async};
 
 #[cfg(feature = "balloon")]
 use crate::config::BURN_PIN;
@@ -223,7 +223,7 @@ pub async fn init() -> BoardPeripherals {
             .into_async();
         LoraRadio::new(
             spi,
-            Output::new(p.GPIO10, Level::High, OutputConfig::default()), // NSS
+            Output::new(p.GPIO10, Level::High, OutputConfig::default()), // CS
             Output::new(p.GPIO5, Level::High, OutputConfig::default()),  // RESET
             Input::new(p.GPIO4, InputConfig::default()),                 // BUSY
             Input::new(p.GPIO1, InputConfig::default()),                 // DIO1
